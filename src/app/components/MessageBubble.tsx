@@ -11,7 +11,11 @@ export function MessageBubble({ message }: { message: ChatMessage }) {
   const [showReasoning, setShowReasoning] = useState(true);
   const isUser = message.role === "user";
   const hasToolCalls = Boolean(message.toolCalls && message.toolCalls.length > 0);
-  const showTyping = !isUser && !message.content && !message.error && !hasToolCalls;
+  const hasGeneratedImages = Boolean(
+    message.generatedImages && message.generatedImages.length > 0,
+  );
+  const showTyping =
+    !isUser && !message.content && !message.error && !hasToolCalls && !hasGeneratedImages;
 
   const copy = async () => {
     try {
@@ -78,6 +82,45 @@ export function MessageBubble({ message }: { message: ChatMessage }) {
           ) : message.content ? (
             <Markdown content={message.content} />
           ) : null}
+
+          {!isUser && hasGeneratedImages && (
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              {message.generatedImages!.map((image, i) => {
+                const isDataUrl = image.src.startsWith("data:image/");
+                const extension = image.src.startsWith("data:image/jpeg")
+                  ? "jpg"
+                  : image.src.startsWith("data:image/webp")
+                    ? "webp"
+                    : "png";
+                return (
+                  <figure
+                    key={i}
+                    className="overflow-hidden rounded-lg border border-gray-700 bg-gray-950"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element -- data URL or remote image */}
+                    <img
+                      src={image.src}
+                      alt={image.prompt ? `Generated image: ${image.prompt}` : "Generated image"}
+                      title={image.prompt}
+                      className="max-h-80 w-full object-contain"
+                    />
+                    <figcaption className="flex items-center gap-2 px-2 py-1.5 text-[11px]">
+                      <span className="text-gray-500">#{i + 1}</span>
+                      <a
+                        href={image.src}
+                        download={isDataUrl ? `generated-${i + 1}.${extension}` : undefined}
+                        target={isDataUrl ? undefined : "_blank"}
+                        rel="noreferrer"
+                        className="ml-auto text-blue-400 hover:underline"
+                      >
+                        Download
+                      </a>
+                    </figcaption>
+                  </figure>
+                );
+              })}
+            </div>
+          )}
 
           {message.toolCalls?.map((call) => (
             <ToolCallCard key={call.id} call={call} />

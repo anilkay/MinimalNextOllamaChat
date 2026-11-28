@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Image as ImageIcon,
   Loader2,
   Plus,
   Scale,
@@ -14,13 +15,16 @@ import {
 } from "lucide-react";
 import { useApp } from "@/app/store/AppContext";
 import {
+  DecisionImage,
   DecisionQuestion,
   DecisionWorkspace,
   MAX_CHOICE_OPTIONS,
   MAX_SCORE_LEVELS,
   QuestionType,
   SystemOneResponse,
+  activeDecisionModel,
   buildSystemOneRequest,
+  decisionConnection,
   isAnswer,
   parseState,
   runSystemOne,
@@ -39,6 +43,40 @@ const NOUL_NO = 0.3;
 function makeId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
   return Math.random().toString(36).slice(2);
+}
+
+/** Reads a PNG/JPEG into a data URL and records its dimensions for the preview. */
+function readDecisionImage(file: File): Promise<DecisionImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      const format = dataUrl.startsWith("data:image/png")
+        ? "png"
+        : dataUrl.startsWith("data:image/jpeg")
+          ? "jpg"
+          : null;
+      if (!format) {
+        reject(new Error("Use a PNG or JPEG image."));
+        return;
+      }
+      const image = new window.Image();
+      image.onload = () =>
+        resolve({
+          uid: makeId(),
+          name: file.name,
+          dataUrl,
+          format,
+          width: image.naturalWidth,
+          height: image.naturalHeight,
+          size: file.size,
+        });
+      image.onerror = () => reject(new Error("The image could not be decoded."));
+      image.src = dataUrl;
+    };
+    reader.onerror = () => reject(new Error("The file could not be read."));
+    reader.readAsDataURL(file);
+  });
 }
 
 function newQuestion(type: QuestionType, name: string): DecisionQuestion {
@@ -233,6 +271,38 @@ function AnswerView({ answer }: { answer: unknown }) {
     );
   }
 
+  if (answer.type === "box") {
+    const { top, bottom, left, right } = answer.box;
+    return (
+      <div className="flex items-center gap-4">
+        <div
+          className="relative w-28 h-20 shrink-0 bg-gray-950 border border-gray-700 rounded"
+          title="Relative to the image"
+        >
+          <div
+            className="absolute border-2 border-blue-400 bg-blue-400/10"
+            style={{
+              top: `${Math.max(0, Math.min(1, top)) * 100}%`,
+              left: `${Math.max(0, Math.min(1, left)) * 100}%`,
+              width: `${Math.max(0, Math.min(1, right) - Math.max(0, Math.min(1, left))) * 100}%`,
+              height: `${Math.max(0, Math.min(1, bottom) - Math.max(0, Math.min(1, top))) * 100}%`,
+            }}
+          />
+        </div>
+        <div className="space-y-1">
+          <div className="text-sm font-semibold text-blue-300">
+            box · confidence {percent(answer.confidence)}
+          </div>
+          <div className="font-mono text-[11px] text-gray-400">
+            top {top.toFixed(3)} · bottom {bottom.toFixed(3)}
+            <br />
+            left {left.toFixed(3)} · right {right.toFixed(3)}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const levels = Object.keys(answer.probabilities)
     .map(Number)
     .sort((a, b) => a - b);
@@ -281,12 +351,14 @@ const TYPE_LABEL: Record<QuestionType, string> = {
   choice: "Choice",
   noul: "Noul",
   score: "Score",
+  box: "Box",
 };
 
 const TYPE_HINT: Record<QuestionType, string> = {
   choice: "Picks one option and gives a probability for each.",
   noul: "Probability that a condition holds (yes/no).",
   score: "Expected position on ordered levels, lowest first.",
+  box: "Where something is in an image (Jev 1.14 on a TypeSafe endpoint).",
 };
 
 function QuestionCard({
@@ -347,10 +419,19 @@ function QuestionCard({
           placeholder={
             q.type === "noul"
               ? "Condition to check, e.g. Is this message about billing?"
-              : "Question for the model, e.g. What is the tone of this message?"
+              : q.type === "box"
+                ? "What to find, e.g. the white card statement including its border"
+                : "Question for the model, e.g. What is the tone of this message?"
           }
           className={`${inputClass} resize-y`}
         />
+
+        {q.type === "box" && (
+          <p className="text-[11px] text-gray-500">
+            Box needs Jev 1.14 on a TypeSafe endpoint (directly or through OpenRouter) and an
+            attached image.
+          </p>
+        )}
 
         {q.type === "choice" && (
           <div className="space-y-1.5">
@@ -469,7 +550,8 @@ function QuestionCard({
 
 function JsonBlock({ title, value }: { title: string; value: unknown }) {
   const [open, setOpen] = useState(false);
-  const text = JSON.stringify(value, null, 2);
+  // Image data can be megabytes, so only serialise it while the block is open.
+  const text = open ? JSON.stringify(value, null, 2) : null;
   return (
     <div className="border border-gray-800 rounded-lg text-xs">
       <div className="flex items-center">
@@ -479,11 +561,12 @@ function JsonBlock({ title, value }: { title: string; value: unknown }) {
         >
           {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           {title}
+          {open && <span className="text-gray-600">(image data included)</span>}
         </button>
         <button
           onClick={async () => {
             try {
-              await navigator.clipboard.writeText(text);
+              await navigator.clipboard.writeText(JSON.stringify(value, null, 2));
               showToast("success", "Copied");
             } catch {
               showToast("error", "Clipboard unavailable");
@@ -506,17 +589,32 @@ function JsonBlock({ title, value }: { title: string; value: unknown }) {
 
 interface RunResult {
   request: Record<string, unknown>;
+  /** Cheap comparison key; long data URLs are replaced by their lengths. */
+  signature: string;
   response: SystemOneResponse;
   ms: number;
+}
+
+/** Compares requests without hashing or storing megabytes of base64 on every render. */
+function requestFingerprint(body: unknown, images: DecisionImage[]): string {
+  const text = JSON.stringify(body, (key, value) =>
+    typeof value === "string" &&
+    (key === "data_base64" || (key === "url" && value.startsWith("data:image/")))
+      ? `[${value.length} chars]`
+      : value,
+  );
+  return `${text}\n${images.map((img) => img.uid).join(",")}`;
 }
 
 export function DecisionPanel() {
   const { config } = useApp();
   const [workspace, setWorkspace] = useState<DecisionWorkspace>(loadWorkspace);
+  const [images, setImages] = useState<DecisionImage[]>([]);
   const [result, setResult] = useState<RunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const imageRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     try {
@@ -529,12 +627,42 @@ export function DecisionPanel() {
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const state = useMemo(() => parseState(workspace.state), [workspace.state]);
+  const model = activeDecisionModel(config);
   const built = useMemo(
-    () => buildSystemOneRequest(workspace, config.decisionModel),
-    [workspace, config.decisionModel],
+    () =>
+      buildSystemOneRequest(workspace, model, {
+        provider: config.decisionProvider,
+        images,
+      }),
+    [workspace, model, config.decisionProvider, images],
   );
-  const requestText = built.body ? JSON.stringify(built.body) : null;
-  const ranText = result ? JSON.stringify(result.request) : null;
+  const requestText = built.body ? requestFingerprint(built.body, images) : null;
+  const ranText = result?.signature ?? null;
+
+  const addImages = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const added: DecisionImage[] = [];
+    for (const file of Array.from(files)) {
+      const looksLikeImage =
+        file.type === "image/png" ||
+        file.type === "image/jpeg" ||
+        (!file.type && /\.(png|jpe?g)$/i.test(file.name));
+      if (!looksLikeImage) {
+        showToast("error", `${file.name}: use a PNG or JPEG image.`);
+        continue;
+      }
+      if (file.size > 16 * 1024 * 1024) {
+        showToast("error", `${file.name}: images must be 16 MB or smaller.`);
+        continue;
+      }
+      try {
+        added.push(await readDecisionImage(file));
+      } catch (err) {
+        showToast("error", `${file.name}: ${err instanceof Error ? err.message : "could not read it."}`);
+      }
+    }
+    if (added.length > 0) setImages((prev) => [...prev, ...added]);
+  };
 
   const updateQuestion = (uid: string, patch: Partial<DecisionQuestion>) =>
     setWorkspace((w) => ({
@@ -556,8 +684,13 @@ export function DecisionPanel() {
       showToast("error", built.errors[0] ?? "The request is incomplete.");
       return;
     }
-    if (!config.decisionBaseUrl.trim()) {
+    const connection = decisionConnection(config);
+    if (!connection.baseUrl.trim()) {
       showToast("error", "Configure the TypeSafe base URL first.");
+      return;
+    }
+    if (config.decisionProvider === "openrouter" && !config.openRouterApiKey.trim()) {
+      showToast("error", "Configure the OpenRouter API key first.");
       return;
     }
     const body = built.body;
@@ -568,7 +701,12 @@ export function DecisionPanel() {
     const started = performance.now();
     try {
       const response = await runSystemOne(config, body, controller.signal);
-      setResult({ request: body, response, ms: Math.round(performance.now() - started) });
+      setResult({
+        request: body,
+        signature: requestFingerprint(body, images),
+        response,
+        ms: Math.round(performance.now() - started),
+      });
     } catch (err) {
       if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : "Request failed.");
@@ -613,6 +751,7 @@ export function DecisionPanel() {
                 const example = EXAMPLES[Number(e.target.value)];
                 if (example) {
                   setWorkspace(example.workspace());
+                  setImages([]);
                   setResult(null);
                   setError(null);
                 }
@@ -645,6 +784,71 @@ export function DecisionPanel() {
             className={`${inputClass} font-mono text-xs resize-y`}
           />
           {state.error && <p className="text-[11px] text-amber-400">{state.error}</p>}
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-medium text-gray-400">
+                Images{" "}
+                <span className="text-gray-500 font-normal">
+                  (PNG/JPEG, sent with the state)
+                </span>
+              </label>
+              <button
+                onClick={() => imageRef.current?.click()}
+                className="flex items-center gap-1.5 px-2.5 py-1 text-xs bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-md text-gray-200"
+              >
+                <ImageIcon size={13} />
+                Add images
+              </button>
+              <input
+                ref={imageRef}
+                type="file"
+                accept="image/png,image/jpeg"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  addImages(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+
+            {images.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {images.map((img, i) => (
+                  <div
+                    key={img.uid}
+                    className="relative w-28 rounded-md overflow-hidden border border-gray-700 bg-gray-900"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element -- base64 data-URL preview */}
+                    <img
+                      src={img.dataUrl}
+                      alt={img.name}
+                      className="h-20 w-full object-cover"
+                      title={`${img.name} · ${img.width}×${img.height} px`}
+                    />
+                    <div className="px-1.5 py-1 text-[10px] text-gray-400 truncate">
+                      image_{i + 1} · {img.width}×{img.height}
+                    </div>
+                    <button
+                      onClick={() => setImages((prev) => prev.filter((x) => x.uid !== img.uid))}
+                      className="absolute top-1 right-1 p-0.5 rounded-full bg-gray-900/80 text-gray-300 hover:text-red-400"
+                      title="Remove image"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <p className="text-[11px] text-gray-500">
+              Images stay in memory and are not saved with the workspace. Questions can refer
+              to &ldquo;the attached image&rdquo;. TypeSafe gets references such as{" "}
+              <code className="text-gray-400">image_1</code> in the state; OpenRouter gets inline
+              image parts.
+            </p>
+          </div>
         </section>
 
         <section className="space-y-3">
@@ -710,6 +914,9 @@ export function DecisionPanel() {
               <span className="text-xs text-gray-400">
                 <span className="font-mono text-gray-200">{result.response.model}</span> ·{" "}
                 {result.response.usage?.input_tokens ?? "?"} input tokens · {result.ms} ms
+                {typeof result.response.usage?.cost === "number" && (
+                  <> · ${result.response.usage.cost.toFixed(6)}</>
+                )}
                 {stale && <span className="text-amber-400"> · edited since this run</span>}
               </span>
             )}

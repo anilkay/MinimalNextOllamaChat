@@ -9,9 +9,15 @@ export async function GET(request: NextRequest) {
   if (!upstreamConfig.ok) return upstreamConfig.response;
   const { baseUrl, headers } = upstreamConfig;
 
+  // Only forward the filter we use (OpenRouter: `output_modalities=decisions`).
+  const outputModalities = request.nextUrl.searchParams.get("output_modalities");
+  const query = outputModalities
+    ? `?output_modalities=${encodeURIComponent(outputModalities)}`
+    : "";
+
   let upstream: Response;
   try {
-    upstream = await fetch(`${baseUrl}/models`, {
+    upstream = await fetch(`${baseUrl}/models${query}`, {
       headers,
       signal: request.signal,
       cache: "no-store",

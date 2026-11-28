@@ -5,6 +5,7 @@ import { AppProvider } from "@/app/store/AppContext";
 import { MainLayout, NAV } from "./MainLayout";
 import { ChatContainer } from "./ChatContainer";
 import { EmbeddingsPanel } from "./EmbeddingsPanel";
+import { ImagesPanel } from "./ImagesPanel";
 import { DecisionPanel } from "./DecisionPanel";
 
 /**
@@ -22,6 +23,8 @@ export default function ChatApp({ children }: { children: React.ReactNode }) {
       <MainLayout page={page}>
         {page === "embeddings" ? (
           <EmbeddingsPanel />
+        ) : page === "images" ? (
+          <ImagesPanel />
         ) : page === "decide" ? (
           <DecisionPanel />
         ) : (

@@ -22,11 +22,14 @@ export function ModelSelect({
   connection,
   value,
   onChange,
+  listQuery,
 }: {
   /** Where the model list is loaded from. */
   connection: ConnectionConfig;
   value: string;
   onChange: (model: string) => void;
+  /** Extra query for the upstream model list, e.g. `output_modalities=decisions`. */
+  listQuery?: string;
 }) {
   const [models, setModels] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -52,7 +55,11 @@ export function ModelSelect({
     setLoading(true);
     setError(null);
     try {
-      const result = await listModels({ baseUrl, apiKey, authHeader }, controller.signal);
+      const result = await listModels(
+        { baseUrl, apiKey, authHeader },
+        controller.signal,
+        listQuery,
+      );
       if (!controller.signal.aborted) setModels(result);
     } catch (e) {
       if (controller.signal.aborted) return;
@@ -63,7 +70,7 @@ export function ModelSelect({
         setLoading(false);
       }
     }
-  }, [baseUrl, apiKey, authHeader]);
+  }, [baseUrl, apiKey, authHeader, listQuery]);
 
   // Debounce so typing a URL or key doesn't fire a request per keystroke.
   useEffect(() => {

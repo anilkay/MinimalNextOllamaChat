@@ -9,11 +9,24 @@ import {
   useRef,
   useState,
 } from "react";
-import { AppConfig, ChatMessage, McpServerConfig, McpTool, ToolCall } from "@/app/lib/types";
+import {
+  AppConfig,
+  ChatMessage,
+  GeneratedChatImage,
+  McpServerConfig,
+  McpTool,
+  ToolCall,
+} from "@/app/lib/types";
 import { loadConfig, saveConfig } from "@/app/lib/config";
 import { completeChat, streamChat } from "@/app/lib/openai";
 import { completeResponses, streamResponses } from "@/app/lib/responses";
 import { buildToolRegistry, callMcpTool, listMcpTools } from "@/app/lib/mcp";
+import {
+  IMAGE_TOOL_NAME,
+  buildImageTool,
+  generateImages,
+  imageConnection,
+} from "@/app/lib/images";
 import { showToast } from "@/app/lib/toast";
 
 /** Upper bound on model → tool → model rounds for one user message. */
@@ -33,6 +46,8 @@ interface AppContextValue {
   messages: ChatMessage[];
   isStreaming: boolean;
   sendMessage: (text: string, image: File | null) => Promise<void>;
+  /** Generates an image with the Images-page model and adds it to the conversation. */
+  generateImage: (prompt: string) => Promise<void>;
   stop: () => void;
   clearChat: () => void;
   importChat: (messages: ChatMessage[]) => void;
@@ -191,6 +206,8 @@ export function AppProvider({
         if (state.status === "ready") toolsByServer[id] = state.tools;
       }
       const { tools, routes } = buildToolRegistry(config.mcpServers, toolsByServer);
+      const imageTool = buildImageTool(config);
+      if (imageTool) tools.push(imageTool);
 
       const updateMessage = (id: string, fn: (m: ChatMessage) => ChatMessage) =>
         setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m)));
@@ -276,17 +293,16 @@ export function AppProvider({
           updateMessage(currentId, (m) => ({ ...m, toolCalls: calls.map((c) => ({ ...c })) }));
 
           for (const call of calls) {
-            const finish = (status: ToolCall["status"], output: string) => {
+            const finish = (
+              status: ToolCall["status"],
+              output: string,
+              images?: GeneratedChatImage[],
+            ) => {
               call.status = status;
               call.result = output;
-              updateToolCall(currentId, call.id, { status, result: output });
+              call.images = images;
+              updateToolCall(currentId, call.id, { status, result: output, images });
             };
-
-            const route = routes.get(call.name);
-            if (!route) {
-              finish("error", `Unknown tool "${call.name}".`);
-              continue;
-            }
 
             let args: Record<string, unknown>;
             try {
@@ -294,6 +310,66 @@ export function AppProvider({
               args = parsed && typeof parsed === "object" ? parsed : {};
             } catch {
               finish("error", `Invalid JSON arguments: ${call.arguments}`);
+              continue;
+            }
+
+            if (call.name === IMAGE_TOOL_NAME) {
+              const connection = imageConnection(config);
+              if (!config.imageModel.trim() || !connection.baseUrl.trim()) {
+                finish(
+                  "error",
+                  "Image generation is not configured. Select an image model on the Images page.",
+                );
+                continue;
+              }
+
+              if (!config.imageAutoApprove) {
+                const approved = await waitForApproval(call.id, signal);
+                if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+                if (!approved) {
+                  finish("denied", "The user denied this tool call.");
+                  continue;
+                }
+              }
+
+              const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+              if (!prompt) {
+                finish("error", "generate_image needs a non-empty prompt.");
+                continue;
+              }
+
+              updateToolCall(currentId, call.id, { status: "running" });
+              try {
+                const result = await generateImages(
+                  connection,
+                  { model: config.imageModel, prompt },
+                  signal,
+                );
+                const images: GeneratedChatImage[] = result.images
+                  .map((image) => ({
+                    src: image.dataUrl ?? image.url ?? "",
+                    prompt,
+                    model: result.model,
+                  }))
+                  .filter((image) => image.src);
+                finish(
+                  "done",
+                  `Generated ${images.length} image${images.length === 1 ? "" : "s"} with ${result.model}.`,
+                  images,
+                );
+              } catch (err) {
+                if (isAbortError(err)) throw err;
+                finish(
+                  "error",
+                  `Image generation failed: ${err instanceof Error ? err.message : err}`,
+                );
+              }
+              continue;
+            }
+
+            const route = routes.get(call.name);
+            if (!route) {
+              finish("error", `Unknown tool "${call.name}".`);
               continue;
             }
 
@@ -352,6 +428,89 @@ export function AppProvider({
     [config, messages, isStreaming, streaming, mcpState, waitForApproval],
   );
 
+  const generateImage = useCallback(
+    async (rawPrompt: string) => {
+      if (isStreaming) return;
+
+      const prompt = rawPrompt.trim();
+      if (!prompt) return;
+
+      const connection = imageConnection(config);
+      if (!connection.baseUrl.trim()) {
+        showToast("error", "Configure an image API base URL in the Images page settings first.");
+        return;
+      }
+      if (!config.imageModel.trim()) {
+        showToast("error", "Select an image model on the Images page first.");
+        return;
+      }
+
+      const userMessage: ChatMessage = {
+        id: makeId(),
+        role: "user",
+        content: prompt,
+      };
+      const assistantId = makeId();
+      const assistantMessage: ChatMessage = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        generatedImages: [],
+      };
+
+      setMessages((prev) => [...prev, userMessage, assistantMessage]);
+      setIsStreaming(true);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const result = await generateImages(
+          connection,
+          { model: config.imageModel, prompt },
+          controller.signal,
+        );
+        const images: GeneratedChatImage[] = result.images
+          .map((image) => ({
+            src: image.dataUrl ?? image.url ?? "",
+            prompt,
+            model: result.model,
+          }))
+          .filter((image) => image.src);
+
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  content: `Generated ${images.length === 1 ? "an image" : `${images.length} images`} with ${result.model}.`,
+                  generatedImages: images,
+                }
+              : m,
+          ),
+        );
+      } catch (err) {
+        if (isAbortError(err)) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, error: "Image generation stopped." } : m,
+            ),
+          );
+        } else {
+          const message = err instanceof Error ? err.message : "Image generation failed.";
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, error: message } : m)),
+          );
+          showToast("error", message);
+        }
+      } finally {
+        setIsStreaming(false);
+        abortRef.current = null;
+      }
+    },
+    [config, isStreaming],
+  );
+
   const value = useMemo<AppContextValue>(
     () => ({
       streaming,
@@ -360,6 +519,7 @@ export function AppProvider({
       messages,
       isStreaming,
       sendMessage,
+      generateImage,
       stop,
       clearChat,
       importChat,
@@ -374,6 +534,7 @@ export function AppProvider({
       messages,
       isStreaming,
       sendMessage,
+      generateImage,
       stop,
       clearChat,
       importChat,

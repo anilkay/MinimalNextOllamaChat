@@ -4,6 +4,8 @@ A modern, minimalist chat interface for **any OpenAI-compatible API**. Connect i
 
 Built with Next.js (App Router), React 19, Tailwind CSS, and React Markdown.
 
+> A detailed feature inventory (in Turkish), including API routes, limits and known gaps, is in [features.md](features.md).
+
 ## Features
 
 - 🎨 Modern dark UI with gradient accents and smooth animations
@@ -11,7 +13,8 @@ Built with Next.js (App Router), React 19, Tailwind CSS, and React Markdown.
 - 🔌 Works with any OpenAI-compatible endpoint — configure base URL + API key in-app
 - 🔀 Chat Completions or the Responses API (`/responses`), per connection
 - 🧮 Embeddings page: embed several texts at once, compare them with cosine similarity
-- ⚖️ Decide page for [TypeSafe](https://typesafe.ai) System One models (Jev): typed Choice / Noul / Score answers with probabilities
+- 🖼️ Images page and chat image generation: use the Images page, `/image` / the sparkles toggle in chat, or let the chat model call its built-in `generate_image` tool, with any OpenAI-compatible `/images/generations` endpoint (OpenAI, Azure, LocalAI, ComfyUI bridges, Ollama 0.32.5's experimental endpoint)
+- ⚖️ Decide page for decision models: [TypeSafe](https://typesafe.ai) System One (Jev) directly, or [OpenRouter's Decisions API](https://openrouter.ai/models?output_modalities=decisions) for Jev and other decision models — typed Choice / Noul / Score / Box answers with probabilities, and image attachments for multimodal models
 - 📱 Responsive layout that works on all devices
 - 🛠 In-app settings, persisted to `localStorage`:
   - Base URL and API key (with show/hide)
@@ -19,7 +22,7 @@ Built with Next.js (App Router), React 19, Tailwind CSS, and React Markdown.
   - Temperature, seed, reasoning effort, and system prompt controls
 - 📝 Markdown rendering for assistant responses (code blocks, tables, lists)
 - 🧠 Reasoning effort control (Off / Low / Medium / High) + live reasoning display for reasoning models (OpenAI o-series, GPT-5, DeepSeek, …)
-- 🖼️ Image attachments for vision-capable models
+- 🖼️ Image attachments for vision-capable chat models, and for the Decide page's multimodal decision models
 - 💾 Save / restore conversations as JSON
 - 📋 Copy assistant responses to the clipboard
 
@@ -30,7 +33,8 @@ The browser never talks to the upstream API directly. Instead, requests are prox
 - `POST /api/chat` → forwards to `{baseUrl}/chat/completions` and streams the SSE response back
 - `POST /api/responses` → forwards to `{baseUrl}/responses` (streamed the same way)
 - `POST /api/embeddings` → forwards to `{baseUrl}/embeddings`
-- `POST /api/systemone` → forwards to `{baseUrl}/systemone` (TypeSafe), retrying on 429 / 529
+- `POST /api/images` → forwards to `{baseUrl}/images/generations`, retrying on 429 / 529
+- `POST /api/systemone` → forwards to `{baseUrl}/systemone` (TypeSafe) or OpenRouter's `/api/alpha/decisions`, retrying on 429 / 529
 - `GET /api/models` → forwards to `{baseUrl}/models`
 
 Your **base URL and API key are stored in your browser's `localStorage`** and are passed to the app's own server (via request headers) for each call. They are never bundled or sent to third parties.
@@ -75,7 +79,8 @@ All configuration happens in the app's sidebar:
 | `/` | Chat, the reply arrives whole |
 | `/chatstream` | Chat, streamed token by token |
 | `/embeddings` | Embeddings and similarity |
-| `/decide` | TypeSafe System One decisions (Jev) |
+| `/images` | Image generation (OpenAI-compatible) |
+| `/decide` | Decision models: TypeSafe System One (Jev) or OpenRouter Decisions |
 
 The conversation stays when you switch pages, so you can start on `/` and continue on `/chatstream`. It is kept in memory only: reloading the page clears it.
 
@@ -89,18 +94,36 @@ Pick an embedding model in the header (e.g. `text-embedding-3-small`, or `nomic-
 
 **Dimensions** is optional and only works with models that support shortened vectors, such as OpenAI's `text-embedding-3-*`. The embeddings page uses the same connection as the chat.
 
-### Decide (TypeSafe System One / Jev)
+### Images
 
-[System One models](https://docs.typesafe.ai/concepts/system-one) like Jev don't generate text. They answer typed questions about a piece of state with calibrated probabilities. The Decide page has its own connection in the sidebar: the base URL (default `https://api.typesafe.ai/v1`) and a TypeSafe API key. The model list (`jev-latest`, `jev-preview`, …) is loaded from the API.
+Pick an image model in the header (e.g. OpenAI's `gpt-image-*` / `dall-e-3`, or Ollama's `x/z-image-turbo`), enter a prompt, choose **size**, **quality** and the number of images, then press **Generate**. The page calls `POST /images/generations` and accepts both base64 (`b64_json`) and URL responses; results can be previewed and downloaded directly. **Stop** aborts a slow generation.
 
-1. Enter the **state**: plain text, or JSON. An object or array is sent as structured JSON, and questions can refer to its fields as `` `review` `` or `` `ticket.messages[0].text` ``.
+Image generation has its own connection in the sidebar. Leave its **Base URL** empty to reuse the chat connection; set it (plus a key, if needed) to use a different provider. The request asks for `b64_json` so the browser can display and download the result; if a provider rejects that field, the app retries without it.
+
+> **Ollama:** image generation is experimental. Its OpenAI-compatible `/v1/images/generations` endpoint works up to **Ollama 0.32.5** (macOS only); newer versions return an error. Point the base URL at `http://localhost:11434/v1` and select an image-capable model such as `x/z-image-turbo`. For current Ollama on Windows/Linux, use a ComfyUI, LocalAI or similar OpenAI-compatible image server.
+
+**From chat:** type `/image <prompt>` or click the sparkles button next to the message box. The image is generated with the Images page's connection and model and appears as an assistant message in the conversation; the chat model is not called for that turn. Chat and image generation cannot run at the same time, and **Stop** aborts an image request.
+
+**Model-driven tool:** when an image model and connection are configured, the chat model is also offered a built-in `generate_image` tool. Ask for a picture in normal chat and the model can call it; the tool card shows the prompt and the generated image. It waits for **Run** approval by default — enable **Let the chat model generate images without asking** in the Images sidebar to let the model generate on its own. The tool only creates new images; it cannot edit an attached image.
+
+### Decide (decision models)
+
+[Decision models](https://openrouter.ai/models?output_modalities=decisions) such as TypeSafe's Jev don't generate text. They answer typed questions about a piece of state with calibrated probabilities. The Decide page has its own connection in the sidebar, with two providers:
+
+- **TypeSafe System One** (default): base URL `https://api.typesafe.ai/v1` and a TypeSafe API key. The model list (`jev-latest`, `jev-preview`, …) is loaded from the API.
+- **OpenRouter Decisions**: an OpenRouter API key and the `https://openrouter.ai/api/alpha/decisions` endpoint. The header model list is filtered to OpenRouter's decision models (`typesafe/jev-1.14`, `openai/gpt-6-luna-decisions`, `liquid/d1.2`, …), and the same typed questions work with all of them. OpenRouter enables long context automatically, so **Long context** only applies to TypeSafe.
+
+1. Enter the **state**: plain text, or JSON. An object or array is sent as structured JSON, and questions can refer to its fields as `` `review` `` or `` `ticket.messages[0].text` ``. You can attach PNG/JPEG **images** to the state; questions can refer to “the attached image”, and TypeSafe also adds `image_1`, `image_2`, … references to the state.
 2. Add questions. The name is the answer's key and is not shown to the model.
    - **Choice**: picks one of up to 255 options and gives a probability for each. Option descriptions are optional.
    - **Noul**: gives the probability that a condition holds. The page reads at least 0.7 as yes and at most 0.3 as no, which is a starting point taken from TypeSafe's docs.
    - **Score**: gives the expected position on 2–10 ordered levels, lowest first, plus the probability of each level.
-3. Press **Decide** (or Ctrl+Enter). All questions are sent in one request and answered independently. Choice and Score answers include a confidence.
+   - **Box**: finds something in an attached image and returns its four edges plus a confidence. Box needs Jev 1.14 on a TypeSafe endpoint (directly or through OpenRouter).
+3. Press **Decide** (or Ctrl+Enter). All questions are sent in one request and answered independently. Choice, Score and Box answers include a confidence.
 
-**Load example** fills in a ready-made workspace. **Request JSON** shows the exact body, so you can copy it into your own code. **Long context** sends `TypeSafe-Danger-Zone-Long-Context: true`, which raises the limit from 64k to 262k tokens but is slower and less accurate. The state and questions are kept in your browser's `localStorage`. Image (Box) questions are not supported.
+Images are sent as a TypeSafe `assets` map on the TypeSafe provider, or as `image_url` parts in the `state` array on OpenRouter. They stay in memory and are not saved with the workspace; the state and questions are kept in your browser's `localStorage`. TypeSafe images require PNG/JPEG, 16 MB or smaller; the API also checks the pixel dimensions.
+
+**Load example** fills in a ready-made workspace. **Request JSON** shows the exact body, so you can copy it into your own code. On TypeSafe, **Long context** sends `TypeSafe-Danger-Zone-Long-Context: true`, which raises the limit from 64k to 262k tokens but is slower and less accurate.
 
 ## MCP tools
 
@@ -174,7 +197,7 @@ The proxy forwards to whatever base URL the browser sends. If the app is reachab
 docker run -p 3000:3000 -e ALLOWED_API_HOSTS=api.openai.com,host.docker.internal:11434 minimalnextollamachat
 ```
 
-Entries may be a hostname (any port) or `host:port`. When unset, all hosts are allowed. The list also covers the Decide page, so add `api.typesafe.ai` if you use it.
+Entries may be a hostname (any port) or `host:port`. When unset, all hosts are allowed. The list covers every upstream route (chat, embeddings, images and Decide), so add the hosts you use — for example `api.typesafe.ai`, `openrouter.ai`, or an image server such as `localhost:7860`.
 
 ## Technologies Used
 

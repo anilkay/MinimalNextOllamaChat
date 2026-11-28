@@ -10,6 +10,7 @@ import { ReasoningControl } from "./ReasoningControl";
 import { SystemPromptControl } from "./SystemPromptControl";
 import { McpSettings } from "./McpSettings";
 import { DecisionSettings } from "./DecisionSettings";
+import { ImagesSettings } from "./ImagesSettings";
 import { ChatMessage, Page } from "@/app/lib/types";
 import { showToast } from "@/app/lib/toast";
 
@@ -110,7 +111,7 @@ export function Sidebar({ page }: { page: Page }) {
       {page === "decide" ? (
         <div className="flex-1 overflow-y-auto p-4 space-y-6">
           <section className="space-y-3">
-            <SectionTitle>TypeSafe connection</SectionTitle>
+            <SectionTitle>Decision API</SectionTitle>
             <DecisionSettings />
           </section>
         </div>
@@ -119,6 +120,13 @@ export function Sidebar({ page }: { page: Page }) {
           <section className="space-y-3">
             <SectionTitle>Connection</SectionTitle>
             <ConnectionSettings showChatApi={false} />
+          </section>
+        </div>
+      ) : page === "images" ? (
+        <div className="flex-1 overflow-y-auto p-4 space-y-6">
+          <section className="space-y-3">
+            <SectionTitle>Image connection</SectionTitle>
+            <ImagesSettings />
           </section>
         </div>
       ) : (
