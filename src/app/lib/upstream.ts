@@ -70,6 +70,8 @@ interface ProxyOptions {
   retryStatuses?: number[];
   /** Extra headers for the upstream request. */
   headers?: Record<string, string>;
+  /** Rewrites the browser-supplied base URL before the endpoint path is appended. */
+  baseUrlTransform?: (baseUrl: string) => string;
 }
 
 const MAX_ATTEMPTS = 3;
@@ -101,10 +103,12 @@ export async function proxyPost(
   }
   if (!body.model) return errorResponse("No model specified.", 400);
 
+  const targetBase = options.baseUrlTransform ? options.baseUrlTransform(baseUrl) : baseUrl;
+
   let upstream: Response;
   try {
     for (let attempt = 0; ; attempt++) {
-      upstream = await fetch(`${baseUrl}${path}`, {
+      upstream = await fetch(`${targetBase}${path}`, {
         method: "POST",
         headers: { ...headers, ...options.headers },
         body: JSON.stringify(body),

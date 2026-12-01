@@ -8,27 +8,35 @@ import { Sidebar } from "./Sidebar";
 import { ModelSelect } from "./ModelSelect";
 import { useApp } from "@/app/store/AppContext";
 import { Page } from "@/app/lib/types";
+import {
+  OPENROUTER_DECISIONS_MODELS_QUERY,
+  activeDecisionModel,
+  decisionConnection,
+} from "@/app/lib/systemone";
+import { imageConnection } from "@/app/lib/images";
 
 export const NAV: { page: Page; href: string; label: string }[] = [
   { page: "chat", href: "/", label: "Chat" },
   { page: "chatstream", href: "/chatstream", label: "Stream" },
   { page: "embeddings", href: "/embeddings", label: "Embeddings" },
+  { page: "images", href: "/images", label: "Images" },
   { page: "decide", href: "/decide", label: "Decide" },
 ];
 
 function HeaderModelSelect({ page }: { page: Page }) {
   const { config, updateConfig } = useApp();
   if (page === "decide") {
+    const openRouter = config.decisionProvider === "openrouter";
     return (
       <ModelSelect
-        key="decision"
-        connection={{
-          baseUrl: config.decisionBaseUrl,
-          apiKey: config.decisionApiKey,
-          authHeader: "bearer",
-        }}
-        value={config.decisionModel}
-        onChange={(decisionModel) => updateConfig({ decisionModel })}
+        // Reset the dropdown when the provider changes so its list is reloaded.
+        key={`decision-${config.decisionProvider}`}
+        connection={decisionConnection(config)}
+        listQuery={openRouter ? OPENROUTER_DECISIONS_MODELS_QUERY : undefined}
+        value={activeDecisionModel(config)}
+        onChange={(model) =>
+          updateConfig(openRouter ? { openRouterModel: model } : { decisionModel: model })
+        }
       />
     );
   }
@@ -43,6 +51,15 @@ function HeaderModelSelect({ page }: { page: Page }) {
         connection={connection}
         value={config.embeddingModel}
         onChange={(embeddingModel) => updateConfig({ embeddingModel })}
+      />
+    );
+  }
+  if (page === "images") {
+    return (
+      <ModelSelect
+        connection={imageConnection(config)}
+        value={config.imageModel}
+        onChange={(imageModel) => updateConfig({ imageModel })}
       />
     );
   }

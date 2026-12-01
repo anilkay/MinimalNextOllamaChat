@@ -17,9 +17,17 @@ export const DEFAULT_CONFIG: AppConfig = {
   mcpServers: [],
   embeddingModel: "",
   embeddingDimensions: 0,
+  imageBaseUrl: "",
+  imageApiKey: "",
+  imageAuthHeader: "auto",
+  imageModel: "",
+  imageAutoApprove: false,
+  decisionProvider: "typesafe",
   decisionBaseUrl: "https://api.typesafe.ai/v1",
   decisionApiKey: "",
   decisionModel: "jev-latest",
+  openRouterApiKey: "",
+  openRouterModel: "typesafe/jev-1.14",
   decisionLongContext: false,
 };
 

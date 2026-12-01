@@ -45,6 +45,45 @@ export function ToolCallCard({ call }: { call: ToolCall }) {
         {prettyArguments(call.arguments)}
       </pre>
 
+      {call.images && call.images.length > 0 && (
+        <div className="grid gap-2 border-t border-gray-700/70 p-3 sm:grid-cols-2">
+          {call.images.map((image, i) => {
+            const isDataUrl = image.src.startsWith("data:image/");
+            const extension = image.src.startsWith("data:image/jpeg")
+              ? "jpg"
+              : image.src.startsWith("data:image/webp")
+                ? "webp"
+                : "png";
+            return (
+              <figure
+                key={i}
+                className="overflow-hidden rounded-md border border-gray-700 bg-gray-950"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element -- data URL or remote image */}
+                <img
+                  src={image.src}
+                  alt={image.prompt ? `Generated image: ${image.prompt}` : "Generated image"}
+                  title={image.prompt}
+                  className="max-h-64 w-full object-contain"
+                />
+                <figcaption className="flex items-center gap-2 px-2 py-1.5">
+                  <span className="text-gray-500">#{i + 1}</span>
+                  <a
+                    href={image.src}
+                    download={isDataUrl ? `generated-${i + 1}.${extension}` : undefined}
+                    target={isDataUrl ? undefined : "_blank"}
+                    rel="noreferrer"
+                    className="ml-auto text-blue-400 hover:underline"
+                  >
+                    Download
+                  </a>
+                </figcaption>
+              </figure>
+            );
+          })}
+        </div>
+      )}
+
       {call.status === "pending" && (
         <div className="flex gap-2 px-3 pb-3">
           <button

@@ -273,8 +273,11 @@ export async function readSse(
 export async function listModels(
   config: ConnectionConfig,
   signal?: AbortSignal,
+  /** Extra query for the upstream list, e.g. `output_modalities=decisions` (OpenRouter). */
+  query?: string,
 ): Promise<string[]> {
-  const response = await fetch("/api/models", {
+  const search = query?.replace(/^\?/, "");
+  const response = await fetch(search ? `/api/models?${search}` : "/api/models", {
     method: "GET",
     headers: configHeaders(config),
     signal,
